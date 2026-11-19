@@ -806,7 +806,8 @@ def search(args):
 
 	timestamps = cached_user_timestamps()
 	meta["cachedCount"], meta["outdatedCount"] = cache_counts((u.get('id') for u in filtered), timestamps)
-	meta["fetching"] = meta["fullscan"]
+	# a profiles rescan fetches, with or without the fullscan parameter
+	meta["fetching"] = meta["fullscan"] or "profiles" in rescan
 
 	# 2. Profiles: fullscan fetches the missing ones; otherwise the cached ones are shown, whatever their age
 	if meta["fetching"]:
