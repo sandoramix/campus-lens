@@ -1144,6 +1144,56 @@ def jobs_snapshot():
 def CampusesAPI():
 	return jsonify({**campuses_overview(), "jobs": jobs_snapshot()})
 
+#-------------------------------------------------------------------------------
+# PROJECT CATALOG
+
+PROJECTS_PATH = os.path.join(DATA_DIR, "projects.json")
+CURSUS_ID = 21
+_projects_lock = threading.Lock()
+
+def project_info(project):
+	"""What the Common core tab shows about a project. Every field may be missing."""
+	sessions = [s for s in project.get("project_sessions") or [] if s.get("cursus_id") in (CURSUS_ID, None)]
+	# the generic session describes the project: campus ones mostly only override dates
+	sessions.sort(key=lambda s: (s.get("campus_id") is not None, s.get("cursus_id") != CURSUS_ID))
+	def first(key):
+		return next((s[key] for s in sessions if s.get(key) not in (None, "")), project.get(key))
+	return {
+		"slug": project.get("slug"),
+		"name": project.get("name"),
+		"xp": first("difficulty"),
+		"solo": first("solo"),
+		"estimate": first("estimate_time"),
+		"description": first("description") or first("objectives"),
+	}
+
+def projects_response():
+	try:
+		with open(PROJECTS_PATH) as f:
+			return jsonify({"projects": json.load(f), "fetchedAt": os.path.getmtime(PROJECTS_PATH)})
+	except (OSError, ValueError):
+		return jsonify({"projects": [], "fetchedAt": None})
+
+@app.route("/api/projects")
+def ProjectsAPI():
+	"""The project catalog saved on disk. Never calls the 42 API."""
+	return projects_response()
+
+@app.route("/api/projects/fetch", methods=["POST"])
+def ProjectsFetchAPI():
+	"""Fetches the 42cursus projects again, only when the user asks for it."""
+	if not _projects_lock.acquire(blocking=False):
+		return jsonify({"error": "Already fetching the project info."}), 409
+	try:
+		projects = [project_info(p) for p in api_paginated(f"/cursus/{CURSUS_ID}/projects")]
+		write_json_atomic(PROJECTS_PATH, projects)
+	except Exception as e:
+		log.warning("Project catalog not fetched: %s", short_api_error(e))
+		return jsonify({"error": short_api_error(e)}), 502
+	finally:
+		_projects_lock.release()
+	return projects_response()
+
 @app.route("/api/scan")
 def ScanProgressAPI():
 	return jsonify(SCAN_PROGRESS)

@@ -134,7 +134,7 @@
 	   ========================================================================= */
 
 	const CLIENT_PARAMS = ['view', 'display', 'q', 'sortby', 'order', 'page'];
-	const VIEWS = ['students', 'cursus', 'graph', 'exams', 'projects'];
+	const VIEWS = ['students', 'cursus', 'graph', 'exams', 'projects', 'core'];
 	const MONTHS = ['january', 'february', 'march', 'april', 'may', 'june', 'july', 'august', 'september', 'october', 'november', 'december'];
 	const OPS = [['~', 'contains'], ['==', 'is'], ['!=', 'is not'], ['>', '>'], ['>=', '≥'], ['<', '<'], ['<=', '≤']];
 	const OP_SYMBOL = { '~': '∋', '==': '=', '!=': '≠', '>': '>', '>=': '≥', '<': '<', '<=': '≤' };
@@ -260,6 +260,7 @@
 		rescan: { students: true, profiles: true, ...store.get('rescan', {}), force: false },
 		noticeDismissed: store.get('dismissed', {}),
 		cursus: { status: 'active', sort: { key: 'date', dir: 'desc' }, page: 1 },
+		core: { cur: null, ring: null, project: null, only: 'all', online: false, zoom: 1, show: {}, outer: store.get('coreOuter', false), sheet: false, legend: false },
 		graph: { me: store.get('me', ''), sel: null, zoom: 1, minPeople: 3, onlyActive: true, show: {}, sort: 'level' },
 	};
 
@@ -665,6 +666,9 @@
 			const n = counts[el.dataset.count];
 			el.textContent = n === '' ? '' : fmtNum(n);
 		}
+		// the counts change the widths: only now the active tab can be brought into view
+		const tab = $('#view-tabs button.active');
+		if (tab) tab.parentElement.scrollLeft = tab.offsetLeft - (tab.parentElement.clientWidth - tab.offsetWidth) / 2;
 	}
 
 	function renderFilterCount() {
@@ -824,14 +828,22 @@
 		const m = S.meta;
 		if (!m) { root.innerHTML = S.error ? '' : '<div class="empty"><div class="spinner"></div></div>'; return; }
 		if (m.error) { root.innerHTML = renderSetup(); return; }
+		showTip(null);
 		const scrolled = $('.graph-scroll');
-		const graphPos = scrolled ? [scrolled.scrollLeft, scrolled.scrollTop] : null;
+		const graphPos = scrolled && scrolled.dataset.view === S.view ? [scrolled.scrollLeft, scrolled.scrollTop] : null;
 		if (S.view === 'students') root.innerHTML = renderStudents();
 		else if (S.view === 'cursus') root.innerHTML = renderCursusView();
 		else if (S.view === 'graph') root.innerHTML = renderGraph();
+		else if (S.view === 'core') root.innerHTML = renderCore();
 		else root.innerHTML = renderExplorer(S.view);
-		const graphScroll = graphPos && S.view === 'graph' ? $('.graph-scroll') : null;
-		if (graphScroll) [graphScroll.scrollLeft, graphScroll.scrollTop] = graphPos;
+		fitCore();
+		const graphScroll = $('.graph-scroll');
+		if (graphScroll) {
+			graphScroll.dataset.view = S.view;
+			if (graphPos) [graphScroll.scrollLeft, graphScroll.scrollTop] = graphPos;
+			// the core's circles start from the middle
+			else if (S.view === 'core') graphScroll.scrollTo((graphScroll.scrollWidth - graphScroll.clientWidth) / 2, (graphScroll.scrollHeight - graphScroll.clientHeight) / 2);
+		}
 		scheduleLazy(600);
 	}
 
@@ -1252,7 +1264,7 @@
 		if (S.view === 'students') {
 			const size = S.pageSize[S.display];
 			out.push(...visibleStudents().slice((S.page - 1) * size, S.page * size));
-		} else if (S.view === 'cursus' || S.view === 'graph') {
+		} else if (S.view === 'cursus' || S.view === 'graph' || S.view === 'core') {
 			const all = visibleStudents();
 			if (all.length <= LAZY_MAX_VIEW) out.push(...all);
 		}
@@ -1369,6 +1381,9 @@
 		date: (u) => cursusDate(u),
 	};
 	const cursusRows = () => visibleStudents().filter((u) => ['active', 'upcoming', 'blackholed'].includes(u.cursus_status));
+	/** The rows of the Cursus table: the chosen status, in the table's order (every page). */
+	const cursusTable = () => sortBy(cursusRows().filter((u) => u.cursus_status === S.cursus.status), CURSUS_SORT[S.cursus.sort.key] || CURSUS_SORT.date, S.cursus.sort.dir);
+	const CURSUS_DATE_LABEL = { active: 'Started', upcoming: 'Starts', blackholed: 'Absorbed' };
 	/** The date shown for a status: when the cursus starts, started, or ended. */
 	const cursusDate = (u) => (u.cursus_status === 'upcoming' ? u.cursus_start : u.cursus_status === 'active' ? (u._begin ? new Date(u._begin).toISOString() : null) : u.cursus_end);
 
@@ -1380,17 +1395,18 @@
 	function renderCursusView() {
 		const C = S.cursus;
 		const all = cursusRows();
-		const rows = sortBy(all.filter((u) => u.cursus_status === C.status), CURSUS_SORT[C.sort.key] || CURSUS_SORT.date, C.sort.dir);
+		const rows = cursusTable();
 		const size = S.pageSize.cursus;
 		C.page = clampPage(C.page, rows.length, size);
 		const slice = rows.slice((C.page - 1) * size, C.page * size);
 		const tabs = CURSUS_TABS.map(([k, label]) => `<button class="${C.status === k ? 'active' : ''}" data-act="co-filter" data-status="${k}">${label} <span class="num muted">${fmtNum(all.filter((u) => u.cursus_status === k).length)}</span></button>`).join('');
 		const sh = (key, label, cls) => sortHeader('cursus', key, label, C.sort, cls);
-		const dateLabel = { active: 'Started', upcoming: 'Starts', blackholed: 'Absorbed' }[C.status];
+		const dateLabel = CURSUS_DATE_LABEL[C.status];
 		return `
 			<div class="toolbar">
 				<div class="toolbar-title"><h1>Cursus</h1>${coverage()}</div>
 				<div class="segmented" role="group" aria-label="Status">${tabs}</div>
+				<button class="btn btn-sm" data-act="ex-open" title="Export this list as CSV, JSON or PDF (E)" ${rows.length ? '' : 'disabled'}><i class="fa fa-download"></i>Export</button>
 			</div>
 			${!rows.length ? `<div class="empty"><i class="fa fa-hourglass-o"></i><h3>Nobody here</h3><p>${all.length ? 'Nobody has this status.' : 'Cursus data comes with the profiles: they load as you browse, or with a full scan.'}</p></div>` : `
 			<div class="table-wrap">
@@ -1704,6 +1720,475 @@
 			</div>`;
 	}
 
+	/* ---------- Common core ---------- */
+
+	const modules = (name, from, to) => Array.from({ length: to - from + 1 }, (_, i) => `${name}-module-${String(from + i).padStart(2, '0')}`);
+	/*
+	 * The two 42cursus common cores as drawn by the intra's graph: one list per circle, centre first.
+	 * The 42 API exposes neither the graph nor the milestones, so this is maintained by hand.
+	 * "a|b" means either project completes the slot. Slugs are without the 42cursus-/42next- prefix.
+	 */
+	const CORES = {
+		legacy: {
+			label: 'Legacy',
+			rings: [
+				['libft'],
+				['ft_printf', 'get_next_line', 'born2beroot'],
+				['push_swap', 'pipex|minitalk', 'so_long|fdf|fract-ol', 'exam-rank-02'],
+				['minishell', 'philosophers', 'exam-rank-03'],
+				['cub3d|minirt', 'netpractice', ...modules('cpp', 0, 4), 'exam-rank-04'],
+				['ft_irc|webserv', 'inception', ...modules('cpp', 5, 9), 'exam-rank-05'],
+				['ft_transcendence', 'exam-rank-06'],
+			],
+		},
+		next: {
+			label: 'Next',
+			rings: [
+				['libft'],
+				['ft_printf', 'get_next_line', 'push_swap'],
+				['born2beroot', 'a-maze-ing', ...modules('python', 0, 10), 'exam-rank-02'],
+				['codexion', 'call-me-maybe', 'fly-in', 'exam-rank-03'],
+				['pac-man', 'netpractice', 'rag-against-the-machine', 'exam-rank-04'],
+				['inception', 'the-answer-protocol', 'agent-smith|tree_nity', 'exam-rank-05'],
+				['ft_transcendence', 'exam-rank-06'],
+			],
+		},
+	};
+	const OUTER = CORES.legacy.rings.length;   // the milestone of those who finished the common core
+	/* Where the intra draws each project on its circle: degrees clockwise from 3 o'clock. A key ending in * is a cluster of modules. */
+	CORES.legacy.at = {
+		libft: 0, ft_printf: -31, born2beroot: -149, get_next_line: 90,
+		push_swap: -129, pipex: -66, minitalk: -47, so_long: -3, fdf: 15, 'fract-ol': 33, 'exam-rank-02': 87,
+		'exam-rank-03': -85, minishell: 35, philosophers: 155,
+		cub3d: -155, minirt: -144, netpractice: 120, 'cpp*0': -60, 'exam-rank-04': 30,
+		ft_irc: -125, webserv: -115, 'exam-rank-05': -30, inception: 60, 'cpp*5': 151,
+		ft_transcendence: 40, 'exam-rank-06': 160,
+	};
+	CORES.next.at = {
+		libft: 0, ft_printf: -31, push_swap: -149, get_next_line: 90,
+		born2beroot: 15, 'exam-rank-02': -45, 'a-maze-ing': 72, 'python*0': -103, 'python*5': 135, 'python*9': -168,
+		codexion: 65, 'call-me-maybe': -115, 'fly-in': -25, 'exam-rank-03': 155,
+		'rag-against-the-machine': -150, 'pac-man': 120, netpractice: 30, 'exam-rank-04': -60,
+		inception: -30, 'agent-smith': 154, tree_nity: 144, 'exam-rank-05': -120, 'the-answer-protocol': 60,
+		'exam-rank-06': 160, ft_transcendence: 40,
+	};
+	const CLUSTERS = { 'cpp*0': modules('cpp', 0, 4), 'cpp*5': modules('cpp', 5, 9), 'python*0': modules('python', 0, 4), 'python*5': modules('python', 5, 8), 'python*9': modules('python', 9, 10) };
+	const CORE_R = 80;
+	const LABEL_ANGLE = 104;   // a direction with no project on any circle
+	const polar = (deg, r) => [r * Math.cos(deg * Math.PI / 180), r * Math.sin(deg * Math.PI / 180)];
+
+	/** A project name on up to two short lines, to fit in its node. */
+	function nodeLines(name, width = 9) {
+		const words = name.replace(/[_-]+/g, ' ').trim().split(/\s+/);
+		const lines = [words.shift()];
+		for (const w of words) {
+			if (lines[lines.length - 1].length + w.length < width) lines[lines.length - 1] += ' ' + w;
+			else lines.push(w);
+		}
+		const cut = lines.slice(0, 2).map((l) => (l.length > width ? l.slice(0, width - 1) + '…' : l));
+		if (lines.length > 2 && !cut[1].endsWith('…')) cut[1] = cut[1].slice(0, width - 1) + '…';
+		return cut;
+	}
+	const NEXT_ONLY = /^(42next-|(42cursus-)?(python-module-|a-maze-ing|codexion|call-me-maybe|fly-in))/;
+	const LEGACY_ONLY = /^(42cursus-)?(cpp-module-|exam-rank-|minishell|philosophers|minitalk|pipex|so_long|fdf|fract-ol|cub3d|minirt)/;
+	const STATUS_LABELS = {
+		searching_a_group: 'looking for a team', creating_group: 'creating a team', waiting_to_start: 'waiting to start',
+		in_progress: 'in progress', waiting_for_correction: 'waiting for evals',
+	};
+	const slotKey = (slug) => String(slug || '').toLowerCase().replace(/^(42cursus|42next)-/, '');
+	const shortName = (slug) => slug.replace(/^exam-rank-0?/, 'Exam ').replace(/^(python|cpp)-module-/, (_, l) => (l === 'cpp' ? 'CPP ' : 'Py '));
+	const milestoneName = (m) => (m === OUTER ? 'Outer core' : `Milestone ${m}`);
+
+	let coreCache = null;
+	/** Project info from the 42 API, by slug. Read from the server's saved copy; fetched only on demand. */
+	let catalog = null;
+	let catalogBusy = false;
+	const catalogMap = (projects) => new Map(projects.map((p) => [String(p.slug).toLowerCase(), p]));
+	async function loadCatalog() {
+		catalog = new Map();
+		try {
+			const res = await fetch('/api/projects');
+			if (res.ok) catalog = catalogMap((await res.json()).projects);
+		} catch (e) { return; }
+		if (catalog.size && S.view === 'core') keepFocus(renderView);
+	}
+	async function fetchCatalog() {
+		if (catalogBusy) return;
+		catalogBusy = true;
+		renderView();
+		try {
+			const res = await fetch('/api/projects/fetch', { method: 'POST' });
+			const data = await res.json();
+			if (!res.ok) throw new Error(data.error || `Server responded ${res.status}`);
+			catalog = catalogMap(data.projects);
+			toast(`Project info fetched (${plural(catalog.size, 'project')})`);
+		} catch (e) {
+			toast(esc(e.message));
+		}
+		catalogBusy = false;
+		if (S.view === 'core') keepFocus(renderView);
+	}
+	/**
+	 * Legacy and Next have different projects with the same name (born2beroot, the exams…):
+	 * take the slug most of these students are registered on.
+	 */
+	function projectInfo(key, people) {
+		const seen = new Map();
+		for (const p of people) {
+			const slug = p.states.get(key)?.p.slug;
+			if (slug) seen.set(slug, (seen.get(slug) || 0) + 1);
+		}
+		const used = [...seen].sort((a, b) => b[1] - a[1])[0]?.[0];
+		const slugs = [used, ...(people[0]?.core === 'next' ? [`42next-${key}`, key] : [key]), `42cursus-${key}`].filter(Boolean);
+		const info = slugs.map((s) => catalog?.get(s)).find(Boolean);
+		return { info, slug: info?.slug || used };
+	}
+
+	function projectFacts(key, people) {
+		const { info, slug } = projectInfo(key, people);
+		const text = String(info?.description || '').trim();
+		return `
+			<div class="gstats-line">
+				${typeof info?.solo === 'boolean' ? `<span class="badge"><i class="fa fa-${info.solo ? 'user' : 'users'}"></i>${info.solo ? 'Solo' : 'Group'}</span>` : ''}
+				${info?.xp ? `<span class="badge">${fmtNum(info.xp)} XP</span>` : ''}
+				${info?.estimate ? `<span class="badge"><i class="fa fa-clock-o"></i>${esc(info.estimate)}</span>` : ''}
+				${slug ? `<a class="ext" href="https://projects.intra.42.fr/projects/${encodeURIComponent(slug)}" target="_blank" rel="noreferrer">Intra page <i class="fa fa-external-link"></i></a>` : ''}
+			</div>
+			${text ? `<p class="field-hint core-desc" title="${esc(text)}">${esc(text)}</p>` : ''}`;
+	}
+
+	/** Every active student of the 42cursus with their common core and the circle they are working on. */
+	function coreModel() {
+		const list = visibleStudents();
+		if (coreCache && coreCache.src === list) return coreCache.model;
+		const all = [];
+		for (const u of list) {
+			if (!hasProfile(u) || u.cursus_status !== 'active') continue;
+			const states = new Map();
+			let next = false;
+			let legacy = false;
+			for (const x of projectStates(u).values()) {
+				const raw = String(x.p.slug || '').toLowerCase();
+				// exam registrations say nothing: some accounts are signed up to all of them
+				if (raw.includes('exam-rank-') && x.state !== 'done') { /* not a hint */ } else if (NEXT_ONLY.test(raw)) next = true;
+				else if (LEGACY_ONLY.test(raw)) legacy = true;
+				const key = slotKey(raw);
+				const prev = states.get(key);
+				if (!prev || x.rank > prev.rank || (x.rank === prev.rank && x.at > prev.at)) states.set(key, x);
+			}
+			// test accounts: nothing but exam registrations
+			if (states.size > 1 && [...states].every(([k, x]) => k.startsWith('exam-rank-') && x.state !== 'done')) continue;
+			all.push({ u, states, core: next ? 'next' : legacy ? 'legacy' : null });
+		}
+		// too early to tell from the projects: Next if they started when the Next students did
+		const starts = all.filter((p) => p.core === 'next' && p.u._begin).map((p) => p.u._begin).sort((a, b) => a - b);
+		const nextSince = starts.length ? starts[Math.floor(starts.length / 10)] : Infinity;
+		for (const p of all) {
+			p.core ||= p.u._begin >= nextSince ? 'next' : 'legacy';
+			const rings = CORES[p.core].rings;
+			const done = (slot) => slot.split('|').some((k) => p.states.get(k)?.state === 'done');
+			// a validated Exam Rank proves the circles before it, whatever the curriculum asked at the time
+			const floor = rings.reduce((top, slots, i) => (slots.some((s) => s.startsWith('exam-rank-') && done(s)) ? i : top), 0);
+			const open = rings.findIndex((slots, i) => i >= floor && !slots.every(done));
+			p.milestone = open < 0 || p.states.get('ft_transcendence')?.state === 'done' ? OUTER : open;
+			p.now = [...p.states.entries()]
+				// of the exams, only the one of their circle counts
+				.filter(([k, x]) => (x.state === 'working' || x.state === 'searching') && (!k.startsWith('exam-rank-') || rings[p.milestone]?.includes(k)))
+				.sort((a, b) => b[1].at - a[1].at);
+		}
+		coreCache = { src: list, model: all };
+		return all;
+	}
+
+	const isOn = (p, key) => p.now.some(([k]) => k === key);
+
+	function statusChip(key, x) {
+		const label = x.state === 'done' ? 'validated' : x.state === 'failed' ? 'failed' : STATUS_LABELS[x.e.status] || humanize(x.e.status);
+		const cls = x.state === 'searching' ? 'warn' : x.state === 'working' ? 'info' : x.state === 'done' ? 'ok' : 'bad';
+		const since = x.state === 'done' ? x.done : x.at;
+		const name = catalog?.get(String(x.p.slug).toLowerCase())?.name || shortName(key);
+		return `<span class="badge ${cls}" title="${esc(label)}${since ? ' · ' + esc(fmtRel(new Date(since).toISOString())) : ''}">${esc(name)}${x.state === 'done' ? '' : ' · ' + esc(label)}</span>`;
+	}
+
+	function corePerson(p, key, me) {
+		const u = p.u;
+		const chips = key ? [[key, p.states.get(key)]] : p.now;
+		const team = key && p.states.get(key)?.state !== 'done' ? projectUrl(p.states.get(key)?.e) : null;
+		return `
+			<div class="gperson" tabindex="0" role="button" data-act="open" data-id="${u.id}">
+				<span class="gphoto" ${zoomAttrs(u)}>${avatar(u)}</span>
+				<span class="who"><b>${esc(u.login)}${u === me?.u ? ' (you)' : ''}</b>
+					<span class="core-chips">${chips.length ? chips.map(([k, x]) => statusChip(k, x)).join('') : '<small>nothing in progress</small>'}</span></span>
+				<span class="meta">
+					${u.location ? `<span class="badge ok" title="At campus now">${esc(u.location)}</span>` : ''}
+					${isNum(u.level) ? `<span class="num" title="Level">${fmtNum(u.level, 2)}</span>` : ''}
+					${team ? `<a class="ext" href="${esc(team)}" target="_blank" rel="noreferrer" title="Their team page on the intra"><i class="fa fa-external-link"></i></a>` : ''}
+					${mailLink(u.email)}
+				</span>
+			</div>`;
+	}
+
+	/** Sorted: people online first, then by how close their level is to yours. */
+	const corePeople = (list, me) => [...list].sort((a, b) => (!!b.u.location - !!a.u.location)
+		|| (isNum(me?.u.level) ? Math.abs((a.u.level ?? 99) - me.u.level) - Math.abs((b.u.level ?? 99) - me.u.level) : (b.u.level ?? -1) - (a.u.level ?? -1)));
+
+	function coreSection(id, title, list, key, me) {
+		const open = S.core.show[id];
+		return `
+			<section class="gsection">
+				<h4>${title} <span class="muted">${fmtNum(list.length)}</span></h4>
+				${corePeople(list, me).slice(0, open ? 500 : 8).map((p) => corePerson(p, key, me)).join('')}
+				${list.length > 8 ? `<button class="btn btn-ghost btn-xs" data-act="core-more" data-id="${id}">${open ? 'Show less' : `Show all ${fmtNum(list.length)}`}</button>` : ''}
+			</section>`;
+	}
+
+	function renderCorePanel(people, me) {
+		const C = S.core;
+		const wanted = (x) => x && (C.only === 'all' || x.state === C.only);
+		if (C.project) {
+			const on = (state) => people.filter((p) => p.states.get(C.project)?.state === state && (state === 'done' || isOn(p, C.project)));
+			const sections = [['searching', 'Looking for a team'], ['working', 'Working on it'], ['done', 'Validated']]
+				.filter(([state]) => (C.only === 'all' || C.only === state) && (state !== 'searching' || projectInfo(C.project, people).info?.solo !== true || on(state).length))
+				.map(([state, title]) => coreSection(state, title, on(state), C.project, me)).join('');
+			return `
+				<div class="gpanel-head"><h3>${esc(projectInfo(C.project, people).info?.name || shortName(C.project))}</h3><button class="btn btn-ghost btn-xs icon-btn" data-act="core-project" data-key="" title="Close"><i class="fa fa-times"></i></button></div>
+				${projectFacts(C.project, people)}
+				${sections}`;
+		}
+		const list = C.only === 'all' ? people : people.filter((p) => p.now.some(([, x]) => wanted(x)));
+		const circles = C.ring === null ? [...Array(OUTER + 1).keys()] : [C.ring];
+		const sections = circles.map((m) => [m, list.filter((p) => p.milestone === m)])
+			.filter(([, l]) => l.length)
+			.map(([m, l]) => coreSection('m' + m, milestoneName(m) + (me?.milestone === m ? ' · you are here' : ''), l, null, me)).join('');
+		return `
+			${C.ring === null ? '' : `<div class="gpanel-head"><h3>${milestoneName(C.ring)}</h3><button class="btn btn-ghost btn-xs icon-btn" data-act="core-ring" data-ring="" title="All milestones"><i class="fa fa-times"></i></button></div>`}
+			${sections || '<p class="field-hint">Nobody matches.</p>'}`;
+	}
+
+	/** One project of the map, coloured like the intra does it: your own progress. Badges count the others. */
+	function coreNode(core, key, x, y, people, me, shape) {
+		const on = people.filter((p) => isOn(p, key));
+		const searching = on.filter((p) => p.states.get(key).state === 'searching').length;
+		const { info } = projectInfo(key, people);
+		const mine = me?.states.get(key);
+		const exam = key.startsWith('exam-rank-');
+		const small = shape === 'module';
+		const r = small ? 18 : shape === 'outer' ? 27 : 30;
+		const name = info?.name || people.map((p) => p.states.get(key)?.p.name).find(Boolean) || shortName(key);
+		const lines = exam || small ? [shortName(key)] : nodeLines(name);
+		const ring = shape === 'outer' ? OUTER : CORES[core].rings.findIndex((slots) => slots.some((s) => s.split('|').includes(key)));
+		const faded = (S.core.only === 'searching' && !searching) || (S.core.only === 'working' && on.length === searching)
+			|| (S.core.ring !== null && S.core.ring !== ring);
+		const cls = ['gnode', faded ? 'faded' : '', mine ? `me-${mine.state}` : '', on.length ? 'busy' : '', small ? 'module' : '',
+			S.core.project === key ? 'sel' : '', info?.solo === true && !exam ? 'solo' : ''].filter(Boolean).join(' ');
+		const badge = (n, cx, kind) => (n ? `<g class="nbadge ${kind}" transform="translate(${cx} ${exam ? -15 : -r * 0.75})"><rect x="${-6 - String(n).length * 4}" y="-9" width="${12 + String(n).length * 8}" height="18" rx="9"/><text y="4.5">${n}</text></g>` : '');
+		return `<g class="${cls}" tabindex="0" role="button" aria-label="${esc(name)}, ${on.length} on it" data-act="core-project" data-key="${esc(key)}" transform="translate(${x.toFixed(1)} ${y.toFixed(1)})">
+			${exam ? '<rect class="shape" x="-34" y="-14" width="68" height="28" rx="14"/>' : `<circle class="shape" r="${r}"/>`}
+			${lines.map((l, i) => `<text y="${4 + (i - (lines.length - 1) / 2) * 12}">${esc(l)}</text>`).join('')}
+			${badge(on.length - searching, r * 0.75, 'work')}${badge(searching, -r * 0.75, 'team')}
+		</g>`;
+	}
+
+	/** What the map was last drawn from, for the hover cards. */
+	let shown = null;
+
+	function faces(list) {
+		return list.length ? `<span class="tip-faces">${list.slice(0, 7).map((p) => `<span title="${esc(p.u.login)}">${avatar(p.u)}<small>${esc(p.u.login)}</small></span>`).join('')}${list.length > 7 ? `<span class="muted">+${fmtNum(list.length - 7)}</span>` : ''}</span>` : '';
+	}
+
+	const canHover = () => matchMedia('(hover: hover)').matches;
+
+	/** The card shown over a project of the map: what it is and who is on it. */
+	function nodeTip(key) {
+		const { people, me } = shown;
+		const { info } = projectInfo(key, people);
+		const on = corePeople(people.filter((p) => isOn(p, key)), me);
+		const searching = on.filter((p) => p.states.get(key).state === 'searching');
+		const working = on.filter((p) => p.states.get(key).state === 'working');
+		const done = people.filter((p) => p.states.get(key)?.state === 'done').length;
+		const facts = [typeof info?.solo === 'boolean' ? (info.solo ? 'Solo' : 'Group') : '', info?.xp ? `${fmtNum(info.xp)} XP` : '', info?.estimate || ''].filter(Boolean);
+		return `
+			<b>${esc(info?.name || shortName(key))}</b>
+			${facts.length ? `<small class="muted">${esc(facts.join(' · '))}</small>` : ''}
+			${searching.length ? `<div><span class="badge warn">${fmtNum(searching.length)} looking for a team</span>${faces(searching)}</div>` : ''}
+			${working.length ? `<div><span class="badge info">${fmtNum(working.length)} working</span>${faces(working)}</div>` : ''}
+			<small class="muted">${fmtNum(done)} validated${on.length ? '' : ' · nobody on it'} · click for the list</small>`;
+	}
+
+	function showTip(node, ev) {
+		let tip = $('#core-tip');
+		if (!node || !shown) { if (tip) tip.hidden = true; return; }
+		if (!tip) document.body.append(tip = Object.assign(document.createElement('div'), { id: 'core-tip' }));
+		if (tip.hidden || tip.dataset.key !== node.dataset.key) {
+			tip.innerHTML = nodeTip(node.dataset.key);
+			tip.dataset.key = node.dataset.key;
+			tip.hidden = false;
+		}
+		const { offsetWidth: w, offsetHeight: h } = tip;
+		tip.style.left = `${ev.clientX + 16 + w > innerWidth ? ev.clientX - w - 16 : ev.clientX + 16}px`;
+		tip.style.top = `${Math.max(8, Math.min(ev.clientY + 12, innerHeight - h - 8))}px`;
+	}
+
+	function renderCoreMap(core, people, me) {
+		shown = { people, me };
+		const { rings, at } = CORES[core];
+		const edge = OUTER * CORE_R + 36;   // the common core ends here
+		const inCore = new Set(rings.flat().flatMap((s) => s.split('|')));
+
+		// outer core: only what somebody is on right now, so the map isn't the whole catalogue
+		const outside = new Map();
+		for (const p of people) {
+			for (const [key] of p.now) if (!inCore.has(key) && !key.startsWith('exam-rank-')) outside.set(key, (outside.get(key) || 0) + 1);
+		}
+		const outer = S.core.outer || S.core.ring === OUTER || (S.core.project && !inCore.has(S.core.project))
+			? [...outside].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0])).map(([k]) => k) : [];
+		const perRing = Math.floor((2 * Math.PI * (edge + 44)) / 70);
+		const outerRows = Math.ceil(outer.length / perRing);
+		const half = edge + (outerRows ? outerRows * 66 + 14 : 20);
+
+		const circles = [...Array(OUTER).keys()].slice(1).reverse().map((i) => {
+			const cls = ['core-ring', me && i < me.milestone ? 'passed' : '', me?.milestone === i ? 'mine' : '', S.core.ring === i ? 'sel' : ''].join(' ');
+			return `<circle class="${cls}" data-ring="${i}" r="${i * CORE_R}"/>`;
+		}).join('');
+		// invisible discs, biggest first: the band around a circle selects its milestone
+		const hits = [...Array(OUTER + 1).keys()].reverse().map((i) =>
+			`<circle class="core-hit" data-act="core-ring" data-ring="${i}" r="${i === OUTER ? half : i * CORE_R + CORE_R / 2}"><title>${milestoneName(i)}</title></circle>`).join('');
+		const nodes = rings.map((slots, i) => slots.flatMap((s) => s.split('|')).map((key) => {
+			if (at[key] === undefined) return '';
+			const [x, y] = polar(at[key], i * CORE_R);
+			return coreNode(core, key, x, y, people, me, 'main');
+		}).join('')).join('');
+		const clusters = Object.keys(at).filter((k) => CLUSTERS[k]).map((id) => {
+			const keys = CLUSTERS[id];
+			const ring = rings.findIndex((slots) => slots.includes(keys[0]));
+			const [x, y] = polar(at[id], ring * CORE_R);
+			const spread = keys.length > 2 ? 17 + keys.length * 3.4 : 20;
+			return keys.map((key, j) => {
+				const [dx, dy] = polar(-90 + (j / keys.length) * 360, spread);
+				return coreNode(core, key, x + dx, y + dy, people, me, 'module');
+			}).join('');
+		}).join('');
+		const outerNodes = outer.map((key, j) => {
+			const row = Math.floor(j / perRing);
+			const count = Math.min(perRing, outer.length - row * perRing);
+			const [x, y] = polar(-90 + ((j % perRing) / count) * 360 + row * 3, edge + 40 + row * 66);
+			return coreNode(core, key, x, y, people, me, 'outer');
+		}).join('');
+		const labels = [...Array(OUTER + 1).keys()].map((i) => {
+			// the first two sit close to the centre, where the projects are
+			const [x, y] = i ? polar(i === 1 ? 33 : LABEL_ANGLE, i === OUTER ? edge : i * CORE_R) : [0, 40];
+			const n = people.filter((p) => p.milestone === i).length;
+			const text = `${i === OUTER ? 'Outer' : 'M' + i} · ${n}`;
+			return `<g tabindex="0" role="button" class="core-label ${me?.milestone === i ? 'mine' : ''} ${S.core.ring === i ? 'sel' : ''}" data-act="core-ring" data-ring="${i}" transform="translate(${x.toFixed(1)} ${y.toFixed(1)})">
+				<title>${n} working on ${milestoneName(i).toLowerCase()}</title><rect x="-33" y="-11" width="66" height="22" rx="11"/><text y="4.5">${text}</text></g>`;
+		}).join('');
+		const zoom = `${S.core.zoom * 100}%`;
+		return `<svg class="core-svg" viewBox="${-half} ${-half} ${half * 2} ${half * 2}" style="width:${zoom};height:${zoom}">
+			${hits}<circle class="core-ring edge ${S.core.ring === OUTER ? 'sel' : ''}" data-ring="${OUTER}" r="${edge}"/>${circles}${nodes}${clusters}${outerNodes}${labels}</svg>`;
+	}
+
+	/** Zooms around the middle of what is on screen, without redrawing. */
+	function zoomCore(zoom, at = null) {
+		const box = $('.core-map');
+		const svg = box && $('.core-svg', box);
+		if (!svg) return;
+		const rect = box.getBoundingClientRect();
+		const px = at ? at.clientX - rect.left : box.clientWidth / 2;
+		const py = at ? at.clientY - rect.top : box.clientHeight / 2;
+		const cx = (box.scrollLeft + px) / box.scrollWidth;
+		const cy = (box.scrollTop + py) / box.scrollHeight;
+		S.core.zoom = Math.min(4, Math.max(1, zoom));
+		svg.style.width = svg.style.height = `${S.core.zoom * 100}%`;
+		box.scrollTo(cx * box.scrollWidth - px, cy * box.scrollHeight - py);
+	}
+
+	/** Points out on the map where the person under the cursor is, and what they are on. */
+	function spotlight(id) {
+		const map = $('.core-svg');
+		if (!map) return;
+		for (const el of $$('.spot', map)) el.classList.remove('spot');
+		const person = id === null ? null : coreModel().find((p) => p.u.id === id);
+		map.classList.toggle('spotting', !!person);
+		if (!person) return;
+		$(`.core-ring[data-ring="${person.milestone}"]`, map)?.classList.add('spot');
+		for (const [key] of person.now) $(`.gnode[data-key="${CSS.escape(key)}"]`, map)?.classList.add('spot');
+	}
+
+	function renderCore() {
+		if (!catalog) loadCatalog();
+		const C = S.core;
+		const all = coreModel();
+		const login = S.graph.me.trim().toLowerCase();
+		const me = all.find((p) => p.u.login.toLowerCase() === login) || null;
+		const core = C.cur || me?.core || 'next';
+		const people = all.filter((p) => p.core === core && (!C.online || p.u.location));
+		const tabs = Object.entries(CORES).map(([k, v]) => `<button class="${core === k ? 'active' : ''}" data-act="core-cur" data-cur="${k}">${v.label} <span class="num muted">${fmtNum(all.filter((p) => p.core === k).length)}</span></button>`).join('');
+		const only = [['all', 'Everyone'], ['searching', 'Needs a team'], ['working', 'Working']]
+			.map(([k, label]) => `<button class="${C.only === k ? 'active' : ''}" data-act="core-only" data-only="${k}">${label}</button>`).join('');
+		const toolbar = `
+			<div class="toolbar core-toolbar">
+				<div class="toolbar-title"><h1>Common core</h1>${coverage()}</div>
+				<div class="core-controls">
+				<div class="segmented" role="group" aria-label="Common core">${tabs}</div>
+				<div class="segmented" role="group" aria-label="Show">${only}</div>
+				<button class="btn btn-sm ${C.online ? 'active' : ''}" data-act="core-online" aria-pressed="${C.online}" title="Only people logged in at campus, as of the last student list fetch"><i class="fa fa-circle"></i>On campus</button>
+				<button class="btn btn-sm ${C.outer ? 'active' : ''}" data-act="core-outer" aria-pressed="${C.outer}" title="Show the projects outside the common core that people are on"><i class="fa fa-globe"></i>Outer core</button>
+				${me ? `<button class="btn btn-sm" data-act="core-me" title="Show your circle"><i class="fa fa-crosshairs"></i>My milestone</button>` : ''}
+				<label class="toolbar-group"><span class="label">You</span>
+					<input class="input input-sm" list="core-logins" data-bind="graph-me" value="${esc(S.graph.me)}" placeholder="your login" autocomplete="off" spellcheck="false" style="width:140px">
+					<datalist id="core-logins">${all.map((p) => `<option value="${esc(p.u.login)}"></option>`).join('')}</datalist>
+				</label>
+				${S.graph.me && !me ? '<span class="warn-text" style="font-size:12px">not an active cadet in this list</span>' : ''}
+				<button class="btn btn-sm" data-act="core-catalog" ${catalogBusy ? 'disabled' : ''} title="Optional: solo or group, XP, estimated time and description of each project, from the 42 API">${catalogBusy ? '<span class="spinner spinner-sm"></span>Fetching…' : `<i class="fa fa-cloud-download"></i>${catalog?.size ? 'Project info' : 'Fetch project info'}`}</button>
+				${rescanButton()}
+				</div>
+			</div>`;
+		if (!all.length) {
+			return `${toolbar}<div class="empty"><i class="fa fa-bullseye"></i><h3>No active cadets loaded</h3>
+				<p>Projects come with the profiles: they load as you browse, or with a full scan.</p></div>`;
+		}
+		return `
+			${toolbar}
+			<div class="graph-layout core-layout">
+				<div class="core-stage">
+					<div class="graph-scroll core-map" data-drag>${renderCoreMap(core, people, me)}</div>
+					<div class="core-float zoom segmented" role="group" aria-label="Zoom">
+						<button data-act="core-zoom" data-delta="0.35" title="Zoom in (or scroll, or pinch)"><i class="fa fa-plus"></i></button>
+						<button data-act="core-zoom" data-delta="0" title="Fit the screen"><i class="fa fa-compress"></i></button>
+						<button data-act="core-zoom" data-delta="-0.35" title="Zoom out"><i class="fa fa-minus"></i></button>
+					</div>
+					<button class="core-float help btn btn-sm icon-btn ${C.legend ? 'active' : ''}" data-act="core-legend" title="Legend" aria-expanded="${C.legend}"><i class="fa fa-question"></i></button>
+					${C.legend ? `<div class="core-float core-legend field-hint">
+						<span><span class="lg me-done"></span>you validated</span><span><span class="lg me-on"></span>you're on it</span>
+						<span><span class="lg pip work">n</span>working on it</span><span><span class="lg pip team">n</span>looking for a team</span>
+						${catalog?.size ? '<span>Dashed: solo project</span>' : ''}
+						<span>M<i>n</i> · people on that circle. Milestones are computed from validated projects. Esc resets.</span>
+					</div>` : ''}
+				</div>
+				<aside class="graph-panel ${C.sheet ? 'open' : ''}">
+					<button class="sheet-grip" data-act="core-sheet" aria-expanded="${C.sheet}"><span>${esc(coreSummary(people))}</span><i class="fa fa-chevron-${C.sheet ? 'down' : 'up'}"></i></button>
+					${renderCorePanel(people, me)}
+				</aside>
+			</div>`;
+	}
+
+	/** What the folded list says on small screens. */
+	function coreSummary(people) {
+		const C = S.core;
+		if (C.project) return `${shortName(C.project)}: ${fmtNum(people.filter((p) => isOn(p, C.project)).length)} on it`;
+		const list = C.ring === null ? people : people.filter((p) => p.milestone === C.ring);
+		return `${C.ring === null ? 'Everyone' : milestoneName(C.ring)} · ${plural(list.length, 'cadet')}`;
+	}
+
+	/** The map and the list take exactly the height left on screen: no page scrolling around them. */
+	function fitCore() {
+		const layout = $('.core-layout');
+		if (!layout) return;
+		const scroller = $('#scroller');
+		const top = layout.getBoundingClientRect().top - scroller.getBoundingClientRect().top + scroller.scrollTop;
+		layout.style.height = `${Math.max(360, scroller.clientHeight - top - 12)}px`;
+	}
+
 	function explorerData(kind) {
 		const ex = S.explorer[kind];
 		const ids = visibleIds();
@@ -2013,7 +2498,7 @@
 		if (tab) S.drawer.tab = tab;
 		if (!sameStudent) S.drawer.q = '';
 		// prev/next follow the list currently on screen
-		S.drawer.nav = S.view === 'students' || S.view === 'cursus' || S.view === 'graph'
+		S.drawer.nav = S.view === 'students' || S.view === 'cursus' || S.view === 'graph' || S.view === 'core'
 			? (S.view === 'cursus' ? cursusRows() : visibleStudents()).map((x) => x.id)
 			: [...new Set(explorerData(S.view).rows.map((r) => r.u.id))];
 		renderDrawer();
@@ -2622,7 +3107,9 @@
 	}
 
 	function openLightbox(id) {
-		const nav = S.view === 'students' ? visibleStudents().map((u) => u.id) : [...new Set(explorerData(S.view).rows.map((r) => r.u.id))];
+		// only the explorer tabs have rows of their own to step through
+		const nav = S.explorer[S.view] ? [...new Set(explorerData(S.view).rows.map((r) => r.u.id))]
+			: (S.view === 'cursus' ? cursusRows() : visibleStudents()).map((u) => u.id);
 		S.lightbox = { id: Number(id), nav: nav.filter((x) => photoUrl(S.byId.get(x))) };
 		if (!S.lightbox.nav.includes(S.lightbox.id)) S.lightbox.nav = [S.lightbox.id];
 		renderLightbox();
@@ -2692,7 +3179,7 @@
 	const passedCount = (u, field) => (Array.isArray(u.cursus_users) ? u[field].filter((e) => e['validated?'] === true).length : null);
 	const IN_PROGRESS = new Set(['in_progress', 'waiting_for_correction', 'searching_a_group', 'creating_group', 'waiting_to_start']);
 
-	// [key, label, getter, preset where it starts, needs a full scan]
+	// [key, label, getter, preset where it starts, needs a full scan, only on this tab]
 	const EXPORT_COLUMNS = [
 		['login', 'Login', (u) => u.login, 'lite'],
 		['name', 'Name', (u) => u.usual_full_name || u.displayname, 'lite'],
@@ -2700,6 +3187,8 @@
 		['pool', 'Pool', (u) => (u.pool_year ? `${humanize(u.pool_month)} ${u.pool_year}`.trim() : null), 'lite'],
 		['location', 'Location', (u) => u.location || null, 'lite'],
 		['intra', 'Intra profile', (u) => intraUrl(u.login), 'lite'],
+		['cursus_status', 'Cursus status', (u) => CURSUS_STATUS[u.cursus_status]?.label || null, 'lite', false, 'cursus'],
+		['cursus_date', 'Cursus date', (u) => day(cursusDate(u)), 'lite', false, 'cursus'],
 		['wallet', 'Wallet', (u) => u.wallet, 'normal'],
 		['eval_points', 'Eval points', (u) => u.correction_point, 'normal'],
 		['joined', 'Joined', (u) => day(u.created_at), 'normal'],
@@ -2723,7 +3212,7 @@
 		['profile_fetched', 'Profile fetched', (u) => (u.lastSave ? new Date(Number(u.lastSave) * 1000).toISOString().slice(0, 16).replace('T', ' ') : null), 'full', true],
 	];
 
-	const exportStudents = () => visibleStudents();
+	const exportStudents = () => (S.view === 'cursus' ? cursusTable() : visibleStudents());
 
 	/** Exam or project names taken by the exported students, most common first. */
 	function entryColumns(list, field) {
@@ -2748,8 +3237,9 @@
 	function buildExport(list = exportStudents()) {
 		const level = PRESET_ORDER.indexOf(EX.preset);
 		const fullscan = !!S.meta.fullscan;
-		const cols = EXPORT_COLUMNS.filter(([, , , preset, needsScan]) => PRESET_ORDER.indexOf(preset) <= level && (fullscan || !needsScan));
-		const columns = cols.map(([key, label]) => [key, label]);
+		const cols = EXPORT_COLUMNS.filter(([, , , preset, needsScan, view]) => PRESET_ORDER.indexOf(preset) <= level && (fullscan || !needsScan) && (!view || view === S.view));
+		// "Started", "Starts" or "Absorbed", like the table's column
+		const columns = cols.map(([key, label]) => [key, key === 'cursus_date' ? CURSUS_DATE_LABEL[S.cursus.status] : label]);
 		const rows = list.map((u) => cols.map(([, , get]) => get(u) ?? null));
 		const full = EX.preset === 'full' && fullscan;
 		let records = list.map((u, i) => Object.fromEntries(cols.map(([key], j) => [key, rows[i][j]])));
@@ -2796,7 +3286,7 @@
 	function exportFilename() {
 		const campus = S.meta.campuses.find((c) => c.id === S.meta.campusId);
 		const slug = String(campus?.name || 'students').toLowerCase().normalize('NFD').replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '');
-		return `campus-lens_${slug}_${EX.preset}_${new Date().toISOString().slice(0, 10)}.${EX.format}`;
+		return `campus-lens_${slug}${S.view === 'cursus' ? `_cursus-${S.cursus.status}` : ''}_${EX.preset}_${new Date().toISOString().slice(0, 10)}.${EX.format}`;
 	}
 
 	function downloadExport() {
@@ -2902,6 +3392,10 @@
 		const level = PRESET_ORDER.indexOf(EX.preset);
 		const facts = [];
 		const add = (minLevel, label, value) => { if (level >= minLevel && value !== null && value !== undefined && value !== '') facts.push([label, String(value)]); };
+		if (S.view === 'cursus') {
+			add(0, 'Status', exportValue(u, 'cursus_status'));
+			add(0, CURSUS_DATE_LABEL[S.cursus.status], exportValue(u, 'cursus_date'));
+		}
 		add(1, 'Level', isNum(u.level) ? fmtNum(u.level, 2) : null);
 		add(1, 'Wallet', isNum(u.wallet) ? fmtNum(u.wallet) : null);
 		add(1, 'Evals', u.correction_point);
@@ -3178,7 +3672,7 @@
 				<div class="sheet-head">
 					<div style="flex:1">
 						<h2>Export students</h2>
-						<div class="field-hint">${plural(list.length, 'student')} — the current filters, search and sort${S.q ? ` (search “${esc(S.q)}”)` : ''}.</div>
+						<div class="field-hint">${plural(list.length, 'student')} — ${S.view === 'cursus' ? `the Cursus tab's “${esc(CURSUS_TABS.find(([k]) => k === S.cursus.status)[1])}” list, with the current filters, search and sort` : 'the current filters, search and sort'}${S.q ? ` (search “${esc(S.q)}”)` : ''}.</div>
 					</div>
 					<button class="btn btn-ghost icon-btn" data-act="ex-close" aria-label="Close (Esc)"><i class="fa fa-times"></i></button>
 				</div>
@@ -3579,7 +4073,7 @@
 					${row('Export students', 'E')}
 					${row('Search students', '/')}
 					<h4>Navigation</h4>
-					${row('Students · Cursus · Graph · Exams · Projects', '1', '2', '3', '4', '5')}
+					${row('Students · Cursus · Graph · Exams · Projects · Core', '1', '2', '3', '4', '5', '6')}
 					${row('Toggle cards / table', 'G')}
 					${row('Next / previous student', 'J', 'K')}
 					${row('Browse enlarged photos', '←', '→')}
@@ -3793,6 +4287,36 @@
 			case 'graph-node': S.graph.sel = d.pid || null; S.graph.show = {}; renderView(); break;
 			case 'graph-zoom': S.graph.zoom = Number(d.delta) ? Math.min(2.5, Math.max(0.5, S.graph.zoom + Number(d.delta))) : 1; renderView(); break;
 			
+			case 'core-catalog': fetchCatalog(); break;
+			case 'core-cur': S.core.cur = d.cur; S.core.ring = null; S.core.project = null; S.core.show = {}; renderView(); break;
+			case 'core-only': S.core.only = d.only; renderView(); break;
+			case 'core-ring': {
+				// a second click on the same circle shows everybody again
+				const ring = d.ring === '' || (!S.core.project && S.core.ring === Number(d.ring)) ? null : Number(d.ring);
+				Object.assign(S.core, { ring, project: null, show: {}, sheet: ring !== null });
+				renderView();
+				break;
+			}
+			case 'core-outer': S.core.outer = !S.core.outer; store.set('coreOuter', S.core.outer); renderView(); break;
+			case 'core-legend': S.core.legend = !S.core.legend; renderView(); break;
+			case 'core-sheet': S.core.sheet = !S.core.sheet; el.setAttribute('aria-expanded', S.core.sheet); $('.core-layout .graph-panel').classList.toggle('open', S.core.sheet); el.querySelector('i').className = `fa fa-chevron-${S.core.sheet ? 'down' : 'up'}`; break;
+			case 'core-online': S.core.online = !S.core.online; renderView(); break;
+			case 'core-me': {
+				const me = coreModel().find((p) => p.u.login.toLowerCase() === S.graph.me.trim().toLowerCase());
+				if (!me) break;
+				Object.assign(S.core, { cur: me.core, ring: me.milestone, project: null, show: {} });
+				renderView();
+				break;
+			}
+			case 'core-project': S.core.project = d.key && d.key !== S.core.project ? d.key : null; S.core.sheet = !!S.core.project; S.core.show = {}; showTip(null); renderView(); break;
+			case 'core-zoom': zoomCore(Number(d.delta) ? S.core.zoom + Number(d.delta) : 1); break;
+			case 'core-more': {
+				S.core.show[d.id] = !S.core.show[d.id];
+				const at = $('.core-layout .graph-panel').scrollTop;
+				renderView();
+				$('.core-layout .graph-panel').scrollTop = at;
+				break;
+			}
 			case 'graph-more': S.graph.show[d.state] = !S.graph.show[d.state]; renderView(); break;
 			case 'remove-unknown': applyNow((p) => { for (const k of S.meta.unknownKeys) setParam(p, k, null); }); break;
 			case 'dismiss': S.noticeDismissed[d.notice] = true; store.set('dismissed', S.noticeDismissed); renderNotices(); break;
@@ -4051,6 +4575,11 @@
 		if (ev.key === 'Escape') {
 			if (EX.open) { closeExport(); return; }
 			if (CM.open && $('#popover').hidden) { closeCampusManager(); return; }
+			if (S.view === 'core' && $('#scrim').hidden && $('#popover').hidden && (S.core.project || S.core.ring !== null)) {
+				Object.assign(S.core, { project: null, ring: null, show: {} });
+				renderView();
+				return;
+			}
 			if (!$('#popover').hidden) closeMenu();
 			else if (!$('#shortcuts').hidden) toggleShortcuts(false);
 			else if (!$('#scrim').hidden) closeSheets();
@@ -4063,7 +4592,7 @@
 		switch (ev.key) {
 			case '/': ev.preventDefault(); $('#quick-search').focus(); $('#quick-search').select(); break;
 			case 'f': case 'F': ev.preventDefault(); S.panelOpen ? closeSheets() : openFilterPanel(); break;
-			case '1': case '2': case '3': case '4': case '5': closeSheets(); switchView(VIEWS[Number(ev.key) - 1]); break;
+			case '1': case '2': case '3': case '4': case '5': case '6': closeSheets(); switchView(VIEWS[Number(ev.key) - 1]); break;
 			case 'g': case 'G': if (S.view === 'students') setDisplay(S.display === 'grid' ? 'table' : 'grid'); break;
 			case 'j': case 'ArrowDown': if (drawerOpen) { ev.preventDefault(); drawerStep(1); } break;
 			case 'k': case 'ArrowUp': if (drawerOpen) { ev.preventDefault(); drawerStep(-1); } break;
@@ -4078,11 +4607,55 @@
 	window.addEventListener('blur', () => document.body.classList.remove('mod-key'));
 	$('#scroller').addEventListener('scroll', closeMenu, { passive: true });
 
+	document.addEventListener('wheel', (ev) => {
+		if (!ev.target.closest?.('.core-map')) return;
+		// fully zoomed out, scrolling down goes on to scroll the page
+		if (ev.deltaY > 0 && S.core.zoom <= 1 && !ev.ctrlKey) return;
+		ev.preventDefault();
+		showTip(null);
+		zoomCore(S.core.zoom * (ev.deltaY < 0 ? 1.15 : 1 / 1.15), ev);
+	}, { passive: false });
+	document.addEventListener('mousemove', (ev) => {
+		if (S.view === 'core' && canHover()) showTip(panning ? null : ev.target.closest?.('.core-svg .gnode'), ev);
+	});
+	window.addEventListener('resize', debounce(fitCore, 100));
+	let pinch = null;
+	const spread = (t) => Math.hypot(t[0].clientX - t[1].clientX, t[0].clientY - t[1].clientY);
+	document.addEventListener('touchstart', (ev) => {
+		pinch = ev.touches.length === 2 && ev.target.closest?.('.core-map') ? { from: spread(ev.touches), zoom: S.core.zoom } : null;
+	}, { passive: true });
+	document.addEventListener('touchmove', (ev) => {
+		if (!pinch || ev.touches.length !== 2) return;
+		ev.preventDefault();
+		const [a, b] = ev.touches;
+		zoomCore(pinch.zoom * spread(ev.touches) / pinch.from, { clientX: (a.clientX + b.clientX) / 2, clientY: (a.clientY + b.clientY) / 2 });
+	}, { passive: false });
+	document.addEventListener('keydown', (ev) => {
+		if ((ev.key !== 'Enter' && ev.key !== ' ') || ev.ctrlKey || ev.metaKey) return;
+		const el = ev.target;
+		if (!el.matches?.('.core-svg [data-act], .core-layout .gperson')) return;
+		ev.preventDefault();
+		handleAction(el.dataset.act, el, ev);
+	});
+	// releasing after dragging the map is not a click on what is under the cursor
+	let pressed = null;
+	document.addEventListener('pointerdown', (ev) => { pressed = ev.target.closest?.('.core-map') ? [ev.clientX, ev.clientY] : null; }, true);
+	document.addEventListener('click', (ev) => {
+		const moved = pressed && Math.hypot(ev.clientX - pressed[0], ev.clientY - pressed[1]) > 5;
+		pressed = null;
+		if (moved) ev.stopPropagation();
+	}, true);
+	document.addEventListener('mouseover', (ev) => {
+		if (S.view !== 'core' || !canHover()) return;
+		const row = ev.target.closest?.('.gperson');
+		spotlight(row ? Number(row.dataset.id) : null);
+	});
+
 	// drag the graph around instead of using its scrollbars
 	let panning = null;
 	document.addEventListener('pointerdown', (ev) => {
 		const box = ev.target.closest?.('[data-drag]');
-		if (!box || ev.button !== 0 || ev.target.closest('button')) return;
+		if (!box || ev.button !== 0 || ev.pointerType === 'touch' || ev.target.closest('button')) return;
 		panning = { box, x: ev.clientX, y: ev.clientY, left: box.scrollLeft, top: box.scrollTop };
 		box.classList.add('dragging');
 	});

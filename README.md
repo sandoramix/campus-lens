@@ -48,6 +48,18 @@ list down (e.g. by pool year) or run a full scan for bigger campuses.
   see who is looking for a team, who is working on it and who already validated it; set your login to
   highlight your progress and sort people by how close their level is to yours.
 
+## Common core
+
+The **Common core** tab (<kbd>6</kbd>) shows the active cadets on the intra's circles, for the legacy and
+the Next common core: the centre is milestone 0, outside the last circle is the outer core. Click a circle
+to see who is working on that milestone, or a project to see who needs a team, who is on it and who
+validated it. Hovering a project shows who is on it, hovering a person shows where they are; the map
+zooms with the wheel or a pinch and is dragged to move around. **Outer core** adds the projects outside the
+common core; on small screens the list folds into a sheet under the map. Milestones are computed from validated projects (the 42 API doesn't expose them); the
+**Fetch project info** (**Project info** once fetched; optional, only when you click it) gets each project's details from the 42 API
+(solo or group, XP, estimated time, description) and saves them in `data/projects.json`. The
+circles are defined in `CORES` in `simpleweb/static/app.js`, to be updated when the curriculum changes.
+
 ### Cache and rescans
 
 Nothing fetched is ever thrown away, and data counts as outdated after `CACHE_EXPIRATION_HOURS`
@@ -73,7 +85,7 @@ fetched again from its drawer (the refresh button next to "Intra profile").
 ## Using the interface
 
 - **Export** (<kbd>E</kbd>): download or copy the students on screen (current filters, search and sort)
-  as CSV or JSON. **Lite**: login, name, email, pool, location, intra link. **Normal**: plus wallet,
+  as CSV or JSON. On the **Cursus** tab it exports the selected status list, with each status and date. **Lite**: login, name, email, pool, location, intra link. **Normal**: plus wallet,
   eval points, joined date, stage, cursus, grade, level, exams/projects passed. **Full**: plus status,
   dates (cursus end, blackhole), exam/project/overall averages, C Piscine final, and the best mark of
   each exam and project (one column each in CSV; in JSON, each student's cursus, exams and projects).
